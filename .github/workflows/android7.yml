@@ -17,10 +17,77 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      - name: Lower minSdk to 24 (Android 7.0)
+      - name: Patch for Android 7
         run: |
-          sed -i 's/minSdk = 26/minSdk = 24/' app/build.gradle.kts
-          grep -q 'minSdk = 24' app/build.gradle.kts
+          cat > patch.py <<'EOF'
+          import re
+          M = "app/src/main/java/app/gyrolet/mpvrx/"
+          S = "app/src/sideload/java/app/gyrolet/mpvrx/"
+          OLD = "android.os.Build.VERSION.SDK_INT < 26"
+          NEW = "android.os.Build.VERSION.SDK_INT >= 26"
+
+          def sub(path, pattern, repl, count=1):
+              text = open(path, encoding="utf-8").read()
+              text, n = re.subn(pattern, repl, text)
+              assert n >= count, f"{path}: pattern not found: {pattern}"
+              open(path, "w", encoding="utf-8").write(text)
+              print(n, path)
+
+          sub("app/build.gradle.kts", r"minSdk = 26", "minSdk = 24")
+          # java.nio.file on Android 7
+          sub("gradle/libs.versions.toml", r'"com\.android\.tools:desugar_jdk_libs"', '"com.android.tools:desugar_jdk_libs_nio"')
+
+          # animation check (runs when the UI starts)
+          for f in ["ui/theme/Motion.kt", "ui/player/PlayerActivity.kt",
+                    "ui/player/floating/PopupPlayerWindow.kt", "ui/player/floating/FloatingLyricsWindow.kt"]:
+              sub(M + f, r"ValueAnimator\.areAnimatorsEnabled\(\)",
+                  f"({OLD} || ValueAnimator.areAnimatorsEnabled())")
+
+          # notification channels
+          sub(M + "ui/player/MediaPlaybackService.kt",
+              r"(private fun createNotificationChannels\(context: Context\) \{\n)", rf"\1      if ({OLD}) return\n")
+          for f in [M + "domain/download/DirectDownloadService.kt", S + "domain/download/YtdlpDownloadService.kt"]:
+              sub(f, r"(private fun ensureChannel\(\) \{\n)", rf"\1    if ({OLD}) return\n")
+          sub(M + "domain/update/UpdateNotifications.kt",
+              r"if \(manager\.getNotificationChannel\(CHANNEL\)", f"if ({NEW} && manager.getNotificationChannel(CHANNEL)")
+
+          # audio focus
+          sub(M + "ui/player/MediaPlaybackService.kt",
+              r"(\n    val request =\n      audioFocusRequest \?: AudioFocusRequest)", rf"\n    if ({OLD}) return true\1")
+          p = M + "ui/player/PlayerActivity.kt"
+          sub(p, r"if \(audioFocusRequest == null\) \{(\s+audioFocusRequest =\s+AudioFocusRequest)",
+              rf"if ({NEW} && audioFocusRequest == null) {{\1")
+          sub(p, r"(\n    val req = audioFocusRequest \?: return false)",
+              rf"\n    if ({OLD}) {{\n      holdsAudioFocus = true\n      return true\n    }}\1")
+
+          # picture in picture
+          p = M + "ui/player/MPVPipHelper.kt"
+          sub(p, r"if \(!DeviceFormFactor\.supportsPlaybackPictureInPicture\(activity\)",
+              f"if ({OLD} || !DeviceFormFactor.supportsPlaybackPictureInPicture(activity)", 2)
+
+          # opening the player
+          sub(M + "utils/media/MediaUtils.kt",
+              r"intent\.removeFlags\(Intent\.FLAG_GRANT_READ_URI_PERMISSION or Intent\.FLAG_GRANT_WRITE_URI_PERMISSION\)",
+              "intent.flags = intent.flags and (Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION).inv()")
+
+          # widget
+          p = M + "ui/player/MediaPlayerWidget.kt"
+          sub(p, r"source\.config == Bitmap\.Config\.HARDWARE", f"{NEW} && source.config == Bitmap.Config.HARDWARE", 2)
+          sub(p, r"PendingIntent\.getForegroundService\(", "serviceIntentCompat(", 2)
+          open(p, "a").write('''
+          private fun serviceIntentCompat(context: android.content.Context, code: Int, intent: android.content.Intent, flags: Int): android.app.PendingIntent =
+            if (android.os.Build.VERSION.SDK_INT >= 26) {
+              android.app.PendingIntent.getForegroundService(context, code, intent, flags)
+            } else {
+              android.app.PendingIntent.getService(context, code, intent, flags)
+            }
+          ''')
+
+          # ambient screen capture
+          sub(M + "ui/player/components/VideoAmbientBackground.kt",
+              r"Build\.VERSION\.SDK_INT < Build\.VERSION_CODES\.N\)", "Build.VERSION.SDK_INT < Build.VERSION_CODES.O)")
+          EOF
+          python3 patch.py
 
       - name: Build APK
         run: bash ./gradlew assembleNoVulkanDebug --stacktrace
