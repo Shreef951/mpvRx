@@ -90,7 +90,7 @@ jobs:
           # subtitles while MediaCodec embed is on: draw mpv's subtitle text above the video
           p = M + "ui/player/PlayerActivity.kt"
           sub(p, r"(Box\(modifier = Modifier\.fillMaxSize\(\)\) \{\n)(\s+if \(playerControlsReady\) \{\n\s+PlayerControls\()",
-              r"\1            app.gyrolet.mpvrx.ui.player.EmbedSubtitles()\n\2")
+              r"\1            EmbedSubtitles()\n\2")
           open(M + "ui/player/EmbedSubtitles.kt", "w").write("""package app.gyrolet.mpvrx.ui.player
 
           import androidx.compose.foundation.layout.BoxScope
