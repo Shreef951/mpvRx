@@ -93,8 +93,11 @@ jobs:
               r"\1            EmbedSubtitles()\n\2")
           open(M + "ui/player/EmbedSubtitles.kt", "w").write("""package app.gyrolet.mpvrx.ui.player
 
+          import androidx.compose.foundation.background
+          import androidx.compose.foundation.layout.Box
           import androidx.compose.foundation.layout.BoxScope
-          import androidx.compose.foundation.layout.fillMaxWidth
+          import androidx.compose.foundation.layout.BoxWithConstraints
+          import androidx.compose.foundation.layout.fillMaxSize
           import androidx.compose.foundation.layout.padding
           import androidx.compose.material3.Text
           import androidx.compose.runtime.Composable
@@ -102,17 +105,22 @@ jobs:
           import androidx.compose.runtime.getValue
           import androidx.compose.runtime.remember
           import androidx.compose.ui.Alignment
+          import androidx.compose.ui.BiasAlignment
           import androidx.compose.ui.Modifier
-          import androidx.compose.ui.geometry.Offset
           import androidx.compose.ui.graphics.Color
-          import androidx.compose.ui.graphics.Shadow
+          import androidx.compose.ui.graphics.drawscope.Stroke
+          import androidx.compose.ui.platform.LocalDensity
           import androidx.compose.ui.text.TextStyle
+          import androidx.compose.ui.text.font.FontStyle
+          import androidx.compose.ui.text.font.FontWeight
           import androidx.compose.ui.text.style.TextAlign
           import androidx.compose.ui.text.style.TextDirection
           import androidx.compose.ui.unit.dp
-          import androidx.compose.ui.unit.sp
           import app.gyrolet.mpvrx.preferences.DecoderPreferences
           import org.koin.compose.koinInject
+
+          private fun mpvColor(value: String?, fallback: Color): Color =
+            runCatching { Color(android.graphics.Color.parseColor(value)) }.getOrDefault(fallback)
 
           @Composable
           fun BoxScope.EmbedSubtitles() {
@@ -120,21 +128,65 @@ jobs:
             val changes = remember { preferences.mediaCodecEmbed.changes() }
             val embed by changes.collectAsState(initial = preferences.mediaCodecEmbed.get())
             if (!embed) return
+
             val text by PlaybackSession.propString["sub-text"].collectAsState()
-            val line = text?.trim().orEmpty()
-            if (line.isEmpty()) return
-            Text(
-              text = line,
-              modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(horizontal = 48.dp, vertical = 32.dp),
-              style = TextStyle(
-                color = Color.White,
-                fontSize = 26.sp,
-                lineHeight = 34.sp,
-                textAlign = TextAlign.Center,
-                textDirection = TextDirection.Content,
-                shadow = Shadow(Color.Black, Offset(2f, 2f), 6f),
-              ),
-            )
+            val visibility by PlaybackSession.propString["sub-visibility"].collectAsState()
+            val scale by PlaybackSession.propFloat["sub-scale"].collectAsState()
+            val fontSize by PlaybackSession.propFloat["sub-font-size"].collectAsState()
+            val position by PlaybackSession.propFloat["sub-pos"].collectAsState()
+            val textColor by PlaybackSession.propString["sub-color"].collectAsState()
+            val outlineColor by PlaybackSession.propString["sub-outline-color"].collectAsState()
+            val outlineSize by PlaybackSession.propFloat["sub-outline-size"].collectAsState()
+            val backColor by PlaybackSession.propString["sub-back-color"].collectAsState()
+            val bold by PlaybackSession.propString["sub-bold"].collectAsState()
+            val italic by PlaybackSession.propString["sub-italic"].collectAsState()
+            val rtlFix by PlaybackSession.propString["sub-vsfilter-bidi-compat"].collectAsState()
+
+            val raw = text?.trim().orEmpty()
+            if (raw.isEmpty() || visibility == "no") return
+            val forceRtl = rtlFix == "yes"
+            // Right-to-left embedding marks keep punctuation on the correct side of each line.
+            val line =
+              if (forceRtl) {
+                raw.lines().joinToString(10.toChar().toString()) { 0x202B.toChar() + it.trim() + 0x202C.toChar() }
+              } else {
+                raw
+              }
+
+            BoxWithConstraints(modifier = Modifier.matchParentSize()) {
+              val density = LocalDensity.current
+              // mpv sizes subtitles against a 720 pixel tall screen.
+              val unit = maxHeight / 720f
+              val size = unit * ((fontSize ?: 55f) * (scale ?: 1f) * 0.8f)
+              val outline = with(density) { (unit * ((outlineSize ?: 3f) * (scale ?: 1f) * 2f)).toPx() }
+              val vertical = (position ?: 100f).coerceIn(0f, 100f) / 50f - 1f
+              val style =
+                with(density) {
+                  TextStyle(
+                    fontSize = size.toSp(),
+                    lineHeight = (size * 1.35f).toSp(),
+                    fontWeight = if (bold == "yes") FontWeight.Bold else FontWeight.Normal,
+                    fontStyle = if (italic == "yes") FontStyle.Italic else FontStyle.Normal,
+                    textAlign = TextAlign.Center,
+                    textDirection = if (forceRtl) TextDirection.Rtl else TextDirection.Content,
+                  )
+                }
+
+              Box(modifier = Modifier.fillMaxSize().padding(horizontal = 32.dp, vertical = 24.dp)) {
+                Box(
+                  modifier =
+                    Modifier
+                      .align(BiasAlignment(0f, vertical))
+                      .background(mpvColor(backColor, Color.Transparent)),
+                  contentAlignment = Alignment.Center,
+                ) {
+                  if (outline > 0f) {
+                    Text(line, style = style.copy(color = mpvColor(outlineColor, Color.Black), drawStyle = Stroke(width = outline)))
+                  }
+                  Text(line, style = style.copy(color = mpvColor(textColor, Color.White)))
+                }
+              }
+            }
           }
           """)
           EOF
