@@ -97,8 +97,10 @@ jobs:
           import androidx.compose.foundation.layout.Box
           import androidx.compose.foundation.layout.BoxScope
           import androidx.compose.foundation.layout.BoxWithConstraints
+          import androidx.compose.foundation.layout.BoxWithConstraintsScope
           import androidx.compose.foundation.layout.fillMaxSize
           import androidx.compose.foundation.layout.padding
+          import androidx.compose.foundation.shape.RoundedCornerShape
           import androidx.compose.material3.Text
           import androidx.compose.runtime.Composable
           import androidx.compose.runtime.collectAsState
@@ -107,10 +109,14 @@ jobs:
           import androidx.compose.ui.Alignment
           import androidx.compose.ui.BiasAlignment
           import androidx.compose.ui.Modifier
+          import androidx.compose.ui.geometry.Offset
           import androidx.compose.ui.graphics.Color
+          import androidx.compose.ui.graphics.Shadow
           import androidx.compose.ui.graphics.drawscope.Stroke
+          import androidx.compose.ui.platform.LocalContext
           import androidx.compose.ui.platform.LocalDensity
           import androidx.compose.ui.text.TextStyle
+          import androidx.compose.ui.text.font.FontFamily
           import androidx.compose.ui.text.font.FontStyle
           import androidx.compose.ui.text.font.FontWeight
           import androidx.compose.ui.text.style.TextAlign
@@ -129,18 +135,61 @@ jobs:
             val embed by changes.collectAsState(initial = preferences.mediaCodecEmbed.get())
             if (!embed) return
 
-            val text by PlaybackSession.propString["sub-text"].collectAsState()
+            BoxWithConstraints(modifier = Modifier.matchParentSize()) {
+              SubtitleLine("sub-text", "sub-pos", "sub-scale", 100f)
+              SubtitleLine("secondary-sub-text", "secondary-sub-pos", "secondary-sub-scale", 10f)
+            }
+          }
+
+          private fun subtitleTypeface(folder: java.io.File, family: String): android.graphics.Typeface? =
+            runCatching {
+              val wanted = family.lowercase().filter { it.isLetterOrDigit() }
+              val file =
+                folder.listFiles()?.firstOrNull { candidate ->
+                  candidate.nameWithoutExtension.lowercase().filter { it.isLetterOrDigit() }.startsWith(wanted)
+                }
+              if (file != null) {
+                android.graphics.Typeface.createFromFile(file)
+              } else {
+                android.graphics.Typeface.create(family, android.graphics.Typeface.NORMAL)
+              }
+            }.getOrNull()
+
+          @Composable
+          private fun BoxWithConstraintsScope.SubtitleLine(
+            textProperty: String,
+            positionProperty: String,
+            scaleProperty: String,
+            defaultPosition: Float,
+          ) {
+            val text by PlaybackSession.propString[textProperty].collectAsState()
             val visibility by PlaybackSession.propString["sub-visibility"].collectAsState()
-            val scale by PlaybackSession.propFloat["sub-scale"].collectAsState()
+            val scale by PlaybackSession.propFloat[scaleProperty].collectAsState()
+            val position by PlaybackSession.propFloat[positionProperty].collectAsState()
             val fontSize by PlaybackSession.propFloat["sub-font-size"].collectAsState()
-            val position by PlaybackSession.propFloat["sub-pos"].collectAsState()
+            val font by PlaybackSession.propString["sub-font"].collectAsState()
             val textColor by PlaybackSession.propString["sub-color"].collectAsState()
             val outlineColor by PlaybackSession.propString["sub-outline-color"].collectAsState()
             val outlineSize by PlaybackSession.propFloat["sub-outline-size"].collectAsState()
             val backColor by PlaybackSession.propString["sub-back-color"].collectAsState()
+            val borderStyle by PlaybackSession.propString["sub-border-style"].collectAsState()
+            val shadowOffset by PlaybackSession.propFloat["sub-shadow-offset"].collectAsState()
+            val radius by PlaybackSession.propFloat["sub-back-radius"].collectAsState()
+            val justify by PlaybackSession.propString["sub-justify"].collectAsState()
             val bold by PlaybackSession.propString["sub-bold"].collectAsState()
             val italic by PlaybackSession.propString["sub-italic"].collectAsState()
             val rtlFix by PlaybackSession.propString["sub-vsfilter-bidi-compat"].collectAsState()
+
+            val context = LocalContext.current
+            val typeface =
+              remember(font) {
+                val family = font
+                if (family.isNullOrBlank() || family == "sans-serif") {
+                  null
+                } else {
+                  subtitleTypeface(java.io.File(context.filesDir, "fonts"), family)
+                }
+              }
 
             val raw = text?.trim().orEmpty()
             if (raw.isEmpty() || visibility == "no") return
@@ -153,56 +202,90 @@ jobs:
                 raw
               }
 
-            BoxWithConstraints(modifier = Modifier.matchParentSize()) {
-              val density = LocalDensity.current
-              // mpv sizes subtitles against a 720 pixel tall screen.
-              val unit = maxHeight / 720f
-              val size = unit * ((fontSize ?: 55f) * (scale ?: 1f) * 0.8f)
-              val outline = with(density) { (unit * ((outlineSize ?: 3f) * (scale ?: 1f) * 2f)).toPx() }
-              val vertical = (position ?: 100f).coerceIn(0f, 100f) / 50f - 1f
-              val style =
-                with(density) {
-                  TextStyle(
-                    fontSize = size.toSp(),
-                    lineHeight = (size * 1.35f).toSp(),
-                    fontWeight = if (bold == "yes") FontWeight.Bold else FontWeight.Normal,
-                    fontStyle = if (italic == "yes") FontStyle.Italic else FontStyle.Normal,
-                    textAlign = TextAlign.Center,
-                    textDirection = if (forceRtl) TextDirection.Rtl else TextDirection.Content,
+            val density = LocalDensity.current
+            // mpv sizes subtitles against a 720 pixel tall screen.
+            val unit = maxHeight / 720f
+            val factor = scale ?: 1f
+            val size = unit * ((fontSize ?: 55f) * factor * 0.8f)
+            val outline = with(density) { (unit * ((outlineSize ?: 3f) * factor * 2f)).toPx() }
+            val shadow = with(density) { (unit * ((shadowOffset ?: 0f) * factor)).toPx() }
+            val vertical = (position ?: defaultPosition).coerceIn(0f, 100f) / 50f - 1f
+            val opaqueBox = borderStyle == "opaque-box"
+            val backgroundBox = borderStyle == "background-box"
+            // A background is drawn only for the two box styles; the default style has none.
+            val background =
+              when {
+                opaqueBox -> mpvColor(outlineColor, Color.Black)
+                backgroundBox -> mpvColor(backColor, Color.Transparent)
+                else -> Color.Transparent
+              }
+            val style =
+              with(density) {
+                TextStyle(
+                  fontSize = size.toSp(),
+                  lineHeight = (size * 1.35f).toSp(),
+                  fontFamily = typeface?.let { FontFamily(it) },
+                  fontWeight = if (bold == "yes") FontWeight.Bold else FontWeight.Normal,
+                  fontStyle = if (italic == "yes") FontStyle.Italic else FontStyle.Normal,
+                  textAlign =
+                    when (justify) {
+                      "left" -> TextAlign.Left
+                      "right" -> TextAlign.Right
+                      else -> TextAlign.Center
+                    },
+                  textDirection = if (forceRtl) TextDirection.Rtl else TextDirection.Content,
+                )
+              }
+            val dropShadow =
+              if (shadow > 0f && !opaqueBox && !backgroundBox) {
+                Shadow(mpvColor(backColor, Color.Black), Offset(shadow, shadow), 1f)
+              } else {
+                null
+              }
+
+            Box(modifier = Modifier.fillMaxSize().padding(horizontal = 32.dp, vertical = 24.dp)) {
+              Box(
+                modifier =
+                  Modifier
+                    .align(BiasAlignment(0f, vertical))
+                    .background(background, RoundedCornerShape((radius ?: 0f).coerceAtLeast(0f).dp))
+                    .padding(horizontal = 6.dp),
+                contentAlignment = Alignment.Center,
+              ) {
+                if (outline > 0f && !opaqueBox) {
+                  Text(
+                    line,
+                    style = style.copy(color = mpvColor(outlineColor, Color.Black), drawStyle = Stroke(width = outline), shadow = dropShadow),
                   )
                 }
-
-              Box(modifier = Modifier.fillMaxSize().padding(horizontal = 32.dp, vertical = 24.dp)) {
-                Box(
-                  modifier =
-                    Modifier
-                      .align(BiasAlignment(0f, vertical))
-                      .background(mpvColor(backColor, Color.Transparent)),
-                  contentAlignment = Alignment.Center,
-                ) {
-                  if (outline > 0f) {
-                    Text(line, style = style.copy(color = mpvColor(outlineColor, Color.Black), drawStyle = Stroke(width = outline)))
-                  }
-                  Text(line, style = style.copy(color = mpvColor(textColor, Color.White)))
-                }
+                Text(
+                  line,
+                  style = style.copy(color = mpvColor(textColor, Color.White), shadow = if (outline > 0f) null else dropShadow),
+                )
               }
             }
           }
           """)
+
+          # small release build: armeabi-v7a only, original name and icon
+          g = "app/build.gradle.kts"
+          sub(g, r"if \(isUniversalOnly && abi != null\)", "if (isUniversalOnly && abi != null && activeAbis.size > 1)")
+          sub(g, r'(named\("release"\) \{\n)', r'\1      signingConfig = signingConfigs.getByName("debug")\n')
+          # official updates need Android 8, so turn the updater off
+          sub(g, r'(create\("noVulkan"\) \{[^}]*?"ENABLE_UPDATE_FEATURE", )"true"', r'\1"false"')
           EOF
           python3 patch.py
 
-      - name: Build APK
-        run: bash ./gradlew assembleNoVulkanDebug --stacktrace
+      - name: Keep the same signing key between builds
+        uses: actions/cache@v4
+        with:
+          path: ~/.android/debug.keystore
+          key: android7-signing-key
 
-      - name: Report calls that need a newer Android
-        continue-on-error: true
-        run: bash ./gradlew lintNoVulkanDebug
+      - name: Build APK
+        run: bash ./gradlew assembleNoVulkanRelease -PtargetAbi=armeabi-v7a --stacktrace
 
       - uses: actions/upload-artifact@v4
-        if: always()
         with:
           name: mpvRx-android7
-          path: |
-            app/build/outputs/apk/**/*.apk
-            app/build/reports/lint-results-*
+          path: app/build/outputs/apk/**/*.apk
